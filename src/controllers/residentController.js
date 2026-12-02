@@ -88,6 +88,46 @@ const allowedVerificationStatuses = [
   "Rejected",
 ];
 const allowedAccountStatuses = ["Active", "Inactive"];
+// Labels staff can attach when a registration is rejected or needs correction.
+// These must match the verification checklist on the residents review screen.
+const verificationCheckLabels = [
+  "Name matches the valid ID",
+  "Address or barangay is correct",
+  "Birthdate or age is consistent",
+  "Resident face is visible",
+  "ID details are readable",
+  "Selfie matches the ID holder",
+  "Email address looks valid",
+  "No duplicate resident account found",
+];
+
+// Keeps only known checklist labels, in the order staff sent them.
+const normalizeFailedChecks = (value) => {
+  if (!Array.isArray(value)) return [];
+  const allowed = new Set(verificationCheckLabels);
+  const seen = new Set();
+  return value.flatMap((item) => {
+    const label = typeof item === "string" ? item.trim() : "";
+    if (!label || !allowed.has(label) || seen.has(label)) return [];
+    seen.add(label);
+    return [label];
+  });
+};
+
+// Builds the in-app notice from the decision, the staff description, and failed tags.
+const decisionNotice = (summary, reason, failedChecks) => {
+  const parts = [summary];
+  const detail = String(reason || "").trim();
+  if (detail) {
+    parts.push(
+      `Description: ${/[.!?]$/.test(detail) ? detail : `${detail}.`}`,
+    );
+  }
+  if (failedChecks.length) {
+    parts.push(`Items that did not pass: ${failedChecks.join("; ")}.`);
+  }
+  return parts.join(" ");
+};
 
 // City-wide admins see every barangay. A barangay admin stays in their own.
 // Barangay staff stay scoped unless they were granted residents:view_all.
@@ -501,7 +541,14 @@ export const updateMyResidentProfile = async (req, res, next) => {
 // Updates verification or account status and notifies the resident by email when needed.
 export const updateResidentStatus = async (req, res, next) => {
   try {
-    const { status, verificationStatus, accountStatus, reason = "" } = req.body;
+    const {
+      status,
+      verificationStatus,
+      accountStatus,
+      reason = "",
+      failedChecks: requestedFailedChecks = [],
+    } = req.body;
+    const failedChecks = normalizeFailedChecks(requestedFailedChecks);
     const requestedVerificationStatus =
       verificationStatus ||
       (allowedVerificationStatuses.includes(status) ? status : null);
@@ -571,18 +618,31 @@ export const updateResidentStatus = async (req, res, next) => {
     const shouldEmailResident = Boolean(
       requestedVerificationStatus || requestedAccountStatus,
     );
+    const explainsDecision =
+      requestedVerificationStatus === "Rejected" ||
+      requestedVerificationStatus === "Needs Correction";
+    const noticeChecks = explainsDecision ? failedChecks : [];
+    let emailSent = !shouldEmailResident;
+    let emailError = "";
 
     if (shouldEmailResident) {
-      sendAccountStatusEmail({
-        to: resident.email,
-        name: resident.name,
-        status: requestedVerificationStatus || requestedAccountStatus,
-        reason,
-      }).catch((error) => {
+      try {
+        await sendAccountStatusEmail({
+          to: resident.email,
+          name: resident.name,
+          status: requestedVerificationStatus || requestedAccountStatus,
+          reason,
+          failedChecks: noticeChecks,
+        });
+        emailSent = true;
+      } catch (error) {
+        emailSent = false;
+        emailError =
+          "The decision was saved, but the email could not be sent.";
         console.error(
           `Failed to send resident status email to ${resident.email}: ${error.message}`,
         );
-      });
+      }
     }
 
     if (shouldEmailResident) {
@@ -590,9 +650,17 @@ export const updateResidentStatus = async (req, res, next) => {
         requestedVerificationStatus === "Verified"
           ? "Your resident account has been approved. You can now sign in to CommUnity."
           : requestedVerificationStatus === "Needs Correction"
-            ? `Your resident account needs correction before approval.${reason ? ` Reason: ${reason}` : ""}`
+            ? decisionNotice(
+                "Your resident account needs correction before approval.",
+                reason,
+                noticeChecks,
+              )
             : requestedVerificationStatus === "Rejected"
-              ? `Your resident account registration was rejected.${reason ? ` Reason: ${reason}` : ""}`
+              ? decisionNotice(
+                  "Your resident account registration was rejected.",
+                  reason,
+                  noticeChecks,
+                )
               : requestedAccountStatus
                 ? `Your resident account is now ${requestedAccountStatus}.`
                 : `Your resident verification status is now ${nextVerificationStatus}.`;
@@ -618,6 +686,7 @@ export const updateResidentStatus = async (req, res, next) => {
         verificationStatus: nextVerificationStatus,
         accountStatus: nextAccountStatus,
         reason,
+        failedChecks: noticeChecks,
       },
     });
     emitRealtimeEvent("residents:changed", {
@@ -628,7 +697,11 @@ export const updateResidentStatus = async (req, res, next) => {
       reason: "resident-status-updated",
     });
 
-    return res.json({ data: resident });
+    return res.json({
+      data: resident,
+      emailSent,
+      ...(emailError ? { emailError } : {}),
+    });
   } catch (error) {
     return next(error);
   }

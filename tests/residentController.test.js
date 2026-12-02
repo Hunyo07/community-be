@@ -1362,7 +1362,7 @@ describe('updateResidentStatus: telling the resident', () => {
     ],
     [
       { verificationStatus: 'Needs Correction', reason: 'Blurry ID' },
-      'Your resident account needs correction before approval. Reason: Blurry ID',
+      'Your resident account needs correction before approval. Description: Blurry ID.',
     ],
     [
       { verificationStatus: 'Rejected' },
@@ -1370,7 +1370,7 @@ describe('updateResidentStatus: telling the resident', () => {
     ],
     [
       { verificationStatus: 'Rejected', reason: 'Fake ID' },
-      'Your resident account registration was rejected. Reason: Fake ID',
+      'Your resident account registration was rejected. Description: Fake ID.',
     ],
     [
       { accountStatus: 'Inactive' },
@@ -1410,7 +1410,42 @@ describe('updateResidentStatus: telling the resident', () => {
       name: 'Juan Cruz',
       status: 'Rejected',
       reason: 'Fake ID',
+      failedChecks: [],
     });
+  });
+
+  it('emails the rejection description and only known failed checks', async () => {
+    await update({
+      verificationStatus: 'Rejected',
+      reason: 'Fake ID',
+      failedChecks: [
+        'Selfie matches the ID holder',
+        'Not a real check',
+        'Selfie matches the ID holder',
+        'ID details are readable',
+      ],
+    });
+
+    expect(sendAccountStatusEmail).toHaveBeenCalledWith({
+      to: 'juan@example.com',
+      name: 'Juan Cruz',
+      status: 'Rejected',
+      reason: 'Fake ID',
+      failedChecks: ['Selfie matches the ID holder', 'ID details are readable'],
+    });
+    expect(notification()[1]).toEqual([
+      12,
+      'Resident verification updated',
+      'Your resident account registration was rejected. Description: Fake ID. Items that did not pass: Selfie matches the ID holder; ID details are readable.',
+    ]);
+    expect(logAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        details: expect.objectContaining({
+          reason: 'Fake ID',
+          failedChecks: ['Selfie matches the ID holder', 'ID details are readable'],
+        }),
+      }),
+    );
   });
 
   it('emails the account status when only the account changed', async () => {
@@ -1421,6 +1456,7 @@ describe('updateResidentStatus: telling the resident', () => {
       name: 'Juan Cruz',
       status: 'Inactive',
       reason: '',
+      failedChecks: [],
     });
   });
 
@@ -1432,8 +1468,13 @@ describe('updateResidentStatus: telling the resident', () => {
     await flush();
 
     expect(next).not.toHaveBeenCalled();
-    expect(res.json).toHaveBeenCalledTimes(1);
-    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        emailSent: false,
+        emailError: 'The decision was saved, but the email could not be sent.',
+      }),
+    );
+    expect(dataOf(res).rawId).toBe(12);
     expect(errorSpy).toHaveBeenCalledWith(
       'Failed to send resident status email to juan@example.com: SMTP down',
     );
@@ -1453,6 +1494,7 @@ describe('updateResidentStatus: telling the resident', () => {
           verificationStatus: 'Rejected',
           accountStatus: 'Inactive',
           reason: 'Fake ID',
+          failedChecks: [],
         },
       }),
     );
