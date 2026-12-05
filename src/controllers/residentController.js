@@ -593,7 +593,13 @@ export const updateResidentStatus = async (req, res, next) => {
       nextAccountStatus = "Inactive";
     }
 
-    if (requestedAccountStatus && nextVerificationStatus !== "Verified") {
+    // Standalone activate/deactivate is only for verified residents.
+    // Verification decisions may still send accountStatus (e.g. Inactive on reject).
+    if (
+      requestedAccountStatus &&
+      !requestedVerificationStatus &&
+      existing.verificationStatus !== "Verified"
+    ) {
       return res
         .status(400)
         .json({

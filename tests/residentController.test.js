@@ -1201,6 +1201,26 @@ describe('updateResidentStatus: choosing a status', () => {
     },
   );
 
+  it.each(['Needs Correction', 'Rejected'])(
+    'accepts %s even when the client also sends accountStatus Inactive',
+    async (verificationStatus) => {
+      setupDb({ resident: pendingRow() });
+
+      const { res } = await update({
+        verificationStatus,
+        accountStatus: 'Inactive',
+      });
+
+      expect(res.status).not.toHaveBeenCalled();
+      expect(statusParams()).toEqual([
+        verificationStatus,
+        'Inactive',
+        verificationStatus,
+        '12',
+      ]);
+    },
+  );
+
   it('deactivates a verified resident', async () => {
     await update({ accountStatus: 'Inactive' });
     expect(statusParams()).toEqual(['Verified', 'Inactive', 'Inactive', '12']);
